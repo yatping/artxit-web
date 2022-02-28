@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { createStore, applyMiddleware } from 'redux'
 import { composeWithDevTools } from 'redux-devtools-extension'
-import { persistReducer } from 'redux-persist'
+import { persistReducer, REHYDRATE } from 'redux-persist'
 import storage from 'redux-persist/lib/storage'
 
 let store
@@ -9,6 +9,7 @@ let store
 const exampleInitialState = {
   sessionId: null,
   name: '',
+  hydrated: false
 }
 
 export const actionTypes = {
@@ -19,6 +20,11 @@ export const actionTypes = {
 // REDUCERS
 export const reducer = (state = exampleInitialState, action) => {
   switch (action.type) {
+    case REHYDRATE:
+      return {
+        ...state,
+        hydrated: true,
+      }
     case actionTypes.SET_SESSION_ID:
       return {
         ...state,

@@ -35,6 +35,7 @@ export default function Index() {
   const dispatch = useDispatch()
   const name = useSelector((state) => state.name)
   const sessionId = useSelector((state) => state.sessionId)
+  const hydrated = useSelector((state) => state.hydrated)
   const { roomId } = router.query
   const theme = useTheme();
 
@@ -42,7 +43,7 @@ export default function Index() {
   const [selectedCard, setSelectedCard] = useState(null)
   const [gameState, setGameState] = useState({})
   const [cards, setCards] = useState({})
-  const [canSubmit, setCanSubmit] = useState(true)
+  const [disabled, setDisabled] = useState(true)
   const [tellerCard, setTellerCard] = useState(null)
 
   const handleStoryChange = async (event) => {
@@ -59,6 +60,7 @@ export default function Index() {
       tellerStory,
     })
     setTellerStory('')
+    setDisabled(true)
     setSelectedCard(null)
   }
 
@@ -66,20 +68,21 @@ export default function Index() {
     room.send('player_submit', {
       pickedCard: selectedCard,
     })
+    setDisabled(true)
     setSelectedCard(null)
-    setCanSubmit(false)
   }
 
   const handlePlayerVote = async () => {
     room.send('player_vote', {
       votedCard: selectedCard,
     })
+    setDisabled(true)
     setSelectedCard(null)
-    setCanSubmit(true)
   }
 
   const handleCardSelect = (event, card) => {
     setSelectedCard(card)
+    setDisabled(false)
   }
 
   const connectRoom = async () => {
@@ -103,6 +106,12 @@ export default function Index() {
     }
   }
 
+  const fetchCardImage = async (url) => {
+    let resp = await fetch(url)
+    let cardDetail = await resp.json()
+    return cardDetail.primaryImageSmall
+  }
+
   useEffect(() => {
     const connect = async () => {
       room = await connectRoom();
@@ -120,20 +129,18 @@ export default function Index() {
           })
     
           const tempCards = {};
-          let resp
-          let cardDetail
-          for (const [key, value] of state.players.entries()) {
-            if (value.pickedCard) {
-              resp = await fetch(`https://collectionapi.metmuseum.org/public/collection/v1/objects/${value.pickedCard}`)
-              cardDetail = await resp.json()
-              tempCards[value.pickedCard] = cardDetail.primaryImageSmall
+          const players = Array.from(state.players, ([name, value]) => ({ name, value }));
+          await Promise.all(players.map(async (player) => {
+            if (player.value.pickedCard && tempCards[player.value.pickedCard] === undefined) {
+              tempCards[player.value.pickedCard] = await fetchCardImage(`https://collectionapi.metmuseum.org/public/collection/v1/objects/${player.value.pickedCard}`)
             }
-            for (const card of value.cards.values()) {
-              resp = await fetch(`https://collectionapi.metmuseum.org/public/collection/v1/objects/${card}`)
-              cardDetail = await resp.json()
-              tempCards[card] = cardDetail.primaryImageSmall
-            }
-          }
+            
+            await Promise.all(player.value.cards.map(async (card) => {
+              if (tempCards[card] === undefined) {
+                tempCards[card] = await fetchCardImage(`https://collectionapi.metmuseum.org/public/collection/v1/objects/${card}`)
+              }
+            }))
+          }))
     
           setCards(tempCards)
         });
@@ -147,8 +154,10 @@ export default function Index() {
       }
     }
 
-    connect();
-  }, [])
+    if (roomId && hydrated && !room) {
+      connect();
+    }
+  }, [roomId, hydrated, room])
 
   const renderStateText = () => {
     switch (gameState.state) {
@@ -165,13 +174,28 @@ export default function Index() {
     }
   }
 
+  const renderStory = () => {
+    if (gameState.state === 'picking' || gameState.state === 'voting') {
+      return (
+        <Typography variant="h4" component="h1">
+          {`Story: ${gameState?.tellerStory}`}
+        </Typography>
+        
+      )
+    }
+    return null
+  }
+
   const renderState = () => {
     return (
       <Card variant="outlined" sx={{ m: 2, maxWidth: 600 }}>
-        <CardContent>
+        <CardContent sx={{
+          textAlign: 'center'
+        }}>
           <Typography variant="h4" component="h1">
             {renderStateText()}
           </Typography>
+          {renderStory()}
         </CardContent>
       </Card>
     )
@@ -185,6 +209,7 @@ export default function Index() {
         </Button>
       )
     }
+    return null;
   }
 
   const renderPending = () => {
@@ -223,10 +248,70 @@ export default function Index() {
       return (
         <>
           <Input placeholder='Story' value={tellerStory} onChange={handleStoryChange} />
-          <Button variant="contained" onClick={handleTellerSubmit}>
+          <Button variant="contained" onClick={handleTellerSubmit} disabled={disabled}>
             Submit
           </Button>
         </>
+      )
+    } else if (gameState.state === 'picking' && gameState?.tellerPlayer != sessionId) {
+      return (
+        <Button variant="contained" onClick={handlePlayerSubmit} disabled={disabled}>
+          Submit
+        </Button>
+      )
+    }
+    return null
+  }
+
+  const renderSubmmission = () => {
+    if (gameState.state === 'voting') {
+      return (
+        <Card variant="outlined" sx={{ m: 2 }}>
+          <CardContent
+            sx={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+            }}
+          >
+            <Typography variant="h5" component="h2" gutterBottom>
+              Submissions
+            </Typography>
+            <List style={flexContainer}>
+            {
+              gameState.state === 'voting' && gameState?.players?.sort((a, b) => a.pickedCard - b.pickedCard).map(player => (
+                <ListItem key={player.pickedCard} sx={{ padding: '2px' }}>
+                  <ListItemButton
+                    disabled={
+                      sessionId === player.sessionId ||
+                      gameState?.tellerPlayer === sessionId
+                    }
+                    selected={selectedCard === player.pickedCard} 
+                    onClick={(event) => handleCardSelect(event, player.pickedCard)}
+                    sx={{
+                      height: '100%',
+                      verticalAlign: 'middle',
+                      backgroundColor: '#000',
+                      borderRadius: '10px',
+                      '&.Mui-selected, &:hover, &.Mui-selected:hover': {
+                        backgroundColor: theme.palette.primary.main,
+                      },
+                      '&.Mui-disabled': {
+                        opacity: 1,
+                      }
+                    }}
+                  >
+                    <img src={cards[player.pickedCard]} width={'100%'}/>
+                  </ListItemButton>
+                </ListItem>
+              ))
+            }
+            </List>
+            <Button variant="contained" onClick={handlePlayerVote} disabled={disabled}>
+              Vote
+            </Button>
+          </CardContent>
+        </Card>
       )
     }
     return null
@@ -242,18 +327,13 @@ export default function Index() {
             sm={10}
             md={10}
             sx={{
-              backgroundImage: 'url(https://source.unsplash.com/random)',
-              backgroundRepeat: 'no-repeat',
-              backgroundColor: (t) =>
-                t.palette.mode === 'light' ? t.palette.grey[50] : t.palette.grey[900],
-              backgroundSize: 'cover',
-              backgroundPosition: 'center',
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'center',
             }}
           >
             {renderState()}
+            {renderSubmmission()}
             <Card variant="outlined" sx={{ m: 2 }}>
               <CardContent
                 sx={{
@@ -270,7 +350,11 @@ export default function Index() {
                   gameState?.players?.find(player => player.sessionId === sessionId)?.cards?.map(card => (
                     <ListItem key={card} sx={{ padding: '2px' }}>
                       <ListItemButton
-                        disabled={!(gameState.state === 'telling' && gameState?.tellerPlayer === sessionId)}
+                        disabled={
+                          (gameState.state === 'telling' && gameState?.tellerPlayer != sessionId) ||
+                          (gameState.state === 'picking' && gameState?.tellerPlayer === sessionId) ||
+                          gameState.state === 'voting'
+                        }
                         selected={selectedCard === card} 
                         onClick={(event) => handleCardSelect(event, card)}
                         sx={{
@@ -296,7 +380,7 @@ export default function Index() {
               </CardContent>
             </Card>
           </Grid>
-          <Grid item xs={12} sm={2} md={2} elevation={6} square>
+          <Grid item xs={12} sm={2} md={2} elevation={6}>
             <Card variant="outlined" sx={{ m: 2 }}>
               <CardContent>
                 <Typography variant="h6" component="h2" gutterBottom>
@@ -325,10 +409,6 @@ export default function Index() {
   }
 
   const renderScreen = () => {
-    // if (!room) {
-    //   return null
-    // }
-
     return (
       <>
         {renderPending()}
@@ -340,200 +420,8 @@ export default function Index() {
   return (
     <Container component="main" maxWidth='false' disableGutters>
       {renderScreen()}
-      <Box sx={{ my: 8 }}>
-        {
-          gameState.state === 'telling' && gameState?.tellerPlayer != sessionId && (
-            <Card variant="outlined">
-              <Typography variant="h5" component="h2" gutterBottom>
-                My Cards
-              </Typography>
-              <CardContent>
-                <List style={flexContainer}>
-                {
-                  gameState?.players?.find(player => player.sessionId === sessionId)?.cards?.map(card => (
-                    <ListItem key={card}>
-                      <img src={cards[card]} width={'100%'}/>
-                    </ListItem>
-                  ))
-                }
-                </List>
-              </CardContent>
-            </Card>
-          )
-        }
-        {
-          gameState.state === 'picking' && gameState?.tellerPlayer === sessionId && (
-            <>
-              <Card variant="outlined">
-                <CardContent>
-                  <Typography variant="h5" component="h2" gutterBottom>
-                    {`Story: ${gameState?.tellerStory}`}
-                  </Typography>
-                </CardContent>
-              </Card>
-              <Card variant="outlined">
-                <CardContent>
-                  <Typography variant="h5" component="h2" gutterBottom>
-                    My Cards
-                  </Typography>
-                  <List style={flexContainer}>
-                  {
-                    gameState?.players?.find(player => player.sessionId === sessionId)?.cards?.map(card => (
-                      <ListItem disablePadding key={card}>
-                        <img src={cards[card]} width={'100%'}/>
-                      </ListItem>
-                    ))
-                  }
-                  </List>
-                </CardContent>
-              </Card>
-            </>
-          )
-        }
-        {
-          gameState.state === 'picking' && gameState?.tellerPlayer != sessionId && (
-            <>
-              <Card variant="outlined">
-                <CardContent>
-                  <Typography variant="h5" component="h2" gutterBottom>
-                    {`Story: ${gameState?.tellerStory}`}
-                  </Typography>
-                </CardContent>
-              </Card>
-              <Card variant="outlined">
-                <CardContent>
-                  <Typography variant="h5" component="h2" gutterBottom>
-                    My Cards
-                  </Typography>
-                  <List style={flexContainer}>
-                  {
-                    gameState?.players?.find(player => player.sessionId === sessionId)?.cards?.map(card => (
-                      <ListItem disablePadding key={card}>
-                        <ListItemButton
-                          selected={selectedCard === card} 
-                          onClick={(event) => handleCardSelect(event, card)}
-                        >
-                          <img src={cards[card]} width={'100%'}/>
-                        </ListItemButton>
-                      </ListItem>
-                    ))
-                  }
-                  </List>
-                  {
-                    canSubmit && (
-                      <Box>
-                        <Button variant="contained" onClick={handlePlayerSubmit}>
-                          Submit
-                        </Button>
-                      </Box>
-                    )
-                  }
-                </CardContent>
-              </Card>
-            </>
-          )
-        }
-        {
-          gameState.state === 'voting' && gameState?.tellerPlayer === sessionId && (
-            <>
-              <Card variant="outlined">
-                <CardContent>
-                  <Typography variant="h5" component="h2" gutterBottom>
-                    {`Story: ${gameState?.tellerStory}`}
-                  </Typography>
-                  <Typography variant="h5" component="h2" gutterBottom>
-                    Submitted Cards
-                  </Typography>
-                  <List style={flexContainer}>
-                  {
-                    gameState?.players?.sort((a, b) => a.pickedCard - b.pickedCard).map(player => (
-                      <ListItem disablePadding key={player.pickedCard}>
-                        <img src={cards[player.pickedCard]} width={'100%'}/>
-                      </ListItem>
-                    ))
-                  }
-                  </List>
-                </CardContent>
-              </Card>
-              <Card variant="outlined">
-                <CardContent>
-                  <Typography variant="h5" component="h2" gutterBottom>
-                    My Cards
-                  </Typography>
-                  <List style={flexContainer}>
-                  {
-                    gameState?.players?.find(player => player.sessionId === sessionId)?.cards?.map(card => (
-                      <ListItem disablePadding key={card}>
-                        <img src={cards[card]} width={'100%'}/>
-                      </ListItem>
-                    ))
-                  }
-                  </List>
-                </CardContent>
-              </Card>
-            </>
-          )
-        }
-        {
-          gameState.state === 'voting' && gameState?.tellerPlayer != sessionId && (
-            <>
-              <Card variant="outlined">
-                <CardContent>
-                  <Typography variant="h5" component="h2" gutterBottom>
-                    {`Story: ${gameState?.tellerStory}`}
-                  </Typography>
-                  <Typography variant="h5" component="h2" gutterBottom>
-                    Submitted Cards
-                  </Typography>
-                  <List style={flexContainer}>
-                  {
-                    gameState?.players?.sort((a, b) => a.pickedCard - b.pickedCard).map(player => (
-                      <ListItem disablePadding key={player.pickedCard}>
-                        {
-                          sessionId === player.sessionId ? (
-                            <img src={cards[player.pickedCard]} width={'100%'}/>
-                          ) : (
-                            <ListItemButton
-                              selected={selectedCard === player.pickedCard} 
-                              onClick={(event) => handleCardSelect(event, player.pickedCard)}
-                            >
-                              <img src={cards[player.pickedCard]} width={'100%'}/>
-                            </ListItemButton>
-                          )
-                        }
-                      </ListItem>
-                    ))
-                  }
-                  </List>
-                  <Box>
-                    <Button variant="contained" onClick={handlePlayerVote}>
-                      Vote
-                    </Button>
-                  </Box>
-                </CardContent>
-              </Card>
-              <Card variant="outlined">
-                <CardContent>
-                  <Typography variant="h5" component="h2" gutterBottom>
-                    My Cards
-                  </Typography>
-                  <List style={flexContainer}>
-                  {
-                    gameState?.players?.find(player => player.sessionId === sessionId)?.cards?.map(card => (
-                      <ListItem disablePadding key={card}>
-                        <img src={cards[card]} width={'100%'}/>
-                      </ListItem>
-                    ))
-                  }
-                  </List>
-                </CardContent>
-              </Card>
-            </>
-          )
-        }
-      </Box>
       <Modal
-        open={tellerCard}
+        open={!!tellerCard}
         aria-labelledby="modal-modal-title"
         aria-describedby="modal-modal-description"
       >
